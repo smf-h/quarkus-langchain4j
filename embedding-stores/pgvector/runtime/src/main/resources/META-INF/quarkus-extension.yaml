@@ -1,0 +1,13 @@
+name: LangChain4j pgvector embedding store
+artifact: ${project.groupId}:${project.artifactId}:${project.version}
+description: Provides the pgvector Embedding store for Quarkus LangChain4j
+metadata:
+   keywords:
+    - ai
+    - langchain4j
+    - openai
+    - pgvector
+   guide: "https://docs.quarkiverse.io/quarkus-langchain4j/dev/index.html"
+   categories:
+     - "ai"
+   status: "stable"

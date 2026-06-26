@@ -1,0 +1,571 @@
+= AI Services Reference
+
+include::./includes/attributes.adoc[]
+include::./includes/customization.adoc[]
+
+_AI Services_ provide a declarative mechanism for interacting with LLMs, abstracting complexities behind annotated interfaces.
+
+== Overview
+
+_AI Services_ act as the core connection between your application and Large Language Models (LLMs). They simplify the integration by encapsulating interactions declaratively within annotated Java interfaces, removing boilerplate and complexities typically associated with manual LLM integrations.
+
+[source,java]
+----
+@RegisterAiService
+public interface GreetingService {
+    @UserMessage("Greet the user named {name}")
+    String greet(String name);
+}
+----
+
+Inject and use the generated service:
+
+[source,java]
+----
+@Inject GreetingService service;
+
+String greeting = service.greet("Quarkus");
+----
+
+IMPORTANT: You do **not** need to implement the interface. Quarkus LangChain4j automatically generates the implementation.
+
+== Annotations Reference
+
+=== @RegisterAiService
+
+Marks an interface as an AI Service managed by CDI, creating a bean for interactions with an LLM.
+
+[source,java]
+----
+@RegisterAiService(
+    modelName = "my-model",
+    tools = {MyTool.class},
+    chatMemoryProviderSupplier = CustomMemoryProvider.class,
+    retrievalAugmentor = MyRetrieverSupplier.class
+)
+----
+
+**Attributes:**
+
+|===
+|Attribute |Description |Default | Note
+
+|`modelName`
+|Specifies the named LLM model configuration.
+|`"<default>"`
+|If not set, uses the default model
+
+|`tools`
+|Array of tool classes (CDI beans) accessible to the LLM.
+|Empty array
+|If not set, no tools are available. Also, we recommend using `@ToolBox` to define a toolbox on each method instead.
+
+|`toolProviderSupplier`
+|Configures a supplier that can add tools dynamically.
+|
+|It is possible to use combine `tools` and the `toolProviderSupplier` to add tools dynamically at runtime.
+
+|`chatMemoryProviderSupplier`
+|Supplier class for chat memory provider.
+|Unset
+|If not set, the memory is managed using CDI-scope.
+
+|`retrievalAugmentor`
+|Supplier class for Retrieval Augmentor (for RAG).
+|Unset
+|See xref:rag.adoc[Retrieved Augmentation Generation (RAG)] for details.
+
+|`moderationModelSupplier`
+|Supplier for moderation model (optional).
+|Unset
+|If not set, no moderation is applied. You can also use guardrails to control content.
+
+|`toolHallucinationStrategy`
+|Strategy to handle hallucinated tool calls.
+|Unset
+|If not set, no special handling is applied. See the xref:function-calling.adoc[Function Calling] for details.
+
+|`streamingChatLanguageModelSupplier`
+|Supplier for streaming chat model (optional).
+|Unset
+| If not set, it uses the streaming support of the configured model.
+
+|`chatLanguageModelSupplier`
+|Supplier for chat model (optional).
+|Unset
+| If not set, it uses the streaming support of the configured model.
+
+|`maxSequentialToolInvocations`
+|Maximum number of sequential tool invocations allowed per request.
+|10, but see the note
+|If not set, the value of the `quarkus.langchain4j.ai-service.max-tool-executions` property will be used. The default value of that property is 10.
+
+|===
+
+In most cases, using an empty `@RegisterAiService` is sufficient, as it defaults to the configured model:
+
+[source,java]
+----
+@RegisterAiService
+public interface MyAiService {
+    @UserMessage("Answer the following question: {input}")
+    String process(String input);
+}
+----
+
+=== @SystemMessage
+
+The `@SystemMessage` annotation defines initial instructions or context for the LLM interaction.
+The system message can be set on the AI Service interface itself or on individual methods. In the first case, it applies to all methods in the service.
+
+[source,java]
+----
+@SystemMessage("You are an assistant helping with users.")
+----
+
+**Attributes:**
+
+- `value`: prompt template.
+- `delimiter`: line delimiter for multi-line templates (`"\n"` by default).
+- `fromResource`: load message from a resource file.
+
+When the system message needs to be computed at runtime, implement a provider and reference it from `@RegisterAiService(systemMessageProviderSupplier = ...)`.
+Implement `SystemMessageProvider` when the message only depends on the memory ID, or `SystemMessageProviderWithContext` when it needs to inspect the model in use (provider and model name).
+
+To customize the system message for a specific model while keeping a default for all others, return the model-specific message in the matching branch and the default at the end (the fallback):
+
+[source,java]
+----
+public class ModelAwareSystemMessageProvider implements SystemMessageProviderWithContext {
+
+    @Override
+    public Optional<String> getSystemMessage(InvocationContext context) {
+        if (context.modelProvider() == ModelProvider.OPEN_AI) {
+            return Optional.of("You are a helpful assistant. Be concise.");
+        }
+        return Optional.of("You are a helpful assistant."); // fallback for every other model
+    }
+}
+----
+
+`InvocationContext` also exposes `chatMemoryId()`, so `SystemMessageProviderWithContext` can combine the model with the memory ID; `SystemMessageProvider` is the simpler option when only the memory ID matters.
+
+An explicit `@SystemMessage` on the method takes precedence over the provider.
+
+=== @UserMessage
+
+The `@UserMessage` annotation defines user instructions or prompts sent to the LLM.
+It can be applied to methods in the AI Service interface, allowing dynamic parameters to be included in the prompt.
+Method parameters can be used to fill in the prompt template.
+
+[source,java]
+----
+@UserMessage("""
+Analyze sentiment: {text}.
+Respond with POSITIVE or NEGATIVE.
+""")
+public Sentiment analyzeSentiment(String text);
+----
+
+**Attributes:**
+
+- `value`: prompt template.
+- `delimiter`: line delimiter for multi-line templates (`"\n"` by default).
+- `fromResource`: load message from a resource file.
+
+
+The `@UserMessage` can also be used on method parameters:
+
+[source,java]
+----
+public String answer(@UserMessage question);
+----
+
+If the method has a single parameter, the `@UserMessage` annotation can be omitted, as it is applied by default.
+
+=== @MemoryId
+
+Use `@MemoryId` on method parameters to uniquely identify memory contexts.
+It's crucial for distinguishing between different users or conversational sessions when using persistent or multi-user memory.
+
+[source,java]
+----
+String chat(@MemoryId String userId, @UserMessage String message);
+----
+
+CAUTION: Always ensure unique memory IDs to avoid mixing conversational contexts.
+
+=== @ImageUrl
+
+Marks a parameter providing the URL of an image for LLM processing.
+
+[source,java]
+----
+String describe(@ImageUrl String imageUrl);
+----
+
+Note that Quarkus LangChain4J also supports the `Image` type for more complex image handling, such as base64 encoding or MIME types.
+
+== Chat Memory Management
+
+AI Services manage conversational state using `ChatMemory`.
+This chat memory is used to maintain context across multiple interactions with the LLM.
+It can distinguish between different users or sessions using the `@MemoryId` annotation.
+Also, the memory can be persisted in various ways, such as in a database or in-memory store.
+
+- Default memory provider: `MessageWindowChatMemory` with 10-message window.
+- Memory is request-scoped by default; configure using `chatMemoryProviderSupplier`.
+
+To customize the memory provider, you can specify a custom class implementing `ChatMemoryProvider`:
+
+[source,java]
+----
+@RegisterAiService(chatMemoryProviderSupplier = MyCustomMemoryProvider.class)
+----
+
+See the <<Memory Management>> reference for detailed customization.
+
+== LLM Response Mapping
+
+AI Services map LLM responses to method return types:
+
+- Direct JSON mapping:
+
+[source,java]
+----
+@UserMessage("Evaluate review: {review}. Respond in JSON.")
+ReviewResponse evaluate(String review);
+----
+
+Quarkus automatically deserializes responses into `ReviewResponse`.
+Depending on the model, it forces the response format to match the expected type.
+It inserts the expected schema into the prompt automatically.
+
+- Dynamic schema with `\{response_schema}` placeholder:
+
+[source,java]
+----
+@UserMessage("""
+Classify text: {text}. Schema: {response_schema}
+""")
+----
+
+In this case, the schema is not automatically inserted.
+
+You can disable automatic schema insertion via configuration:
+
+[source,properties]
+----
+quarkus.langchain4j.response-schema=false
+----
+
+== Streaming Responses
+
+AI Services can stream responses from the LLM token-by-token. Define the method to return a reactive stream (`Multi<String>`):
+
+[source,java]
+----
+Multi<String> chat(@UserMessage String userMessage);
+----
+
+You can consume the stream internally:
+
+[source,java]
+----
+chat(userMessage).subscribe().with(
+    token -> { /* process token */ },
+    error -> { /* handle error */ },
+    () -> { /* on completion */ }
+);
+----
+
+Or expose the stream directly in REST endpoints:
+
+[source,java]
+----
+@GET
+public Multi<String> stream(@QueryParam("question") String question) {
+    return aiService.chat(question);
+}
+----
+
+== Configuring the chat model
+
+While LLMs are the base AI models, the chat language model builds upon them, enabling chat-like interactions.
+If you have a single chat language model, no specific configuration is required.
+
+However, when multiple model providers are present in the application (such as OpenAI, Azure OpenAI, HuggingFace, etc.) each model needs to be given a name, which is then referenced by the AI service like below. The same also applies when you want to use different models that use the same provider (e.g. via OpenAI-APIs).
+
+[source,java]
+----
+@RegisterAiService(modelName="m1")
+----
+
+or
+
+[source,java]
+----
+@Inject
+@ModelName("m1")
+EmbeddingModel embeddingModel;
+----
+
+The configuration of the various models could look like so:
+
+[source,properties]
+----
+# ensure that the model with the name 'm1', is provided by OpenAI
+quarkus.langchain4j.m1.chat-model.provider=openai
+# ensure that the model with the name 'm2', is provided by HuggingFace
+quarkus.langchain4j.m2.chat-model.provider=huggingface
+# ensure embedding model with the name 'm3', is provided by OpenAI again
+quarkus.langchain4j.m3.chat-model.provider=openai
+
+
+# configure the various aspects of each model
+quarkus.langchain4j.openai.m1.api-key=sk-...
+quarkus.langchain4j.huggingface.m2.api-key=sk-...
+quarkus.langchain4j.openai.m3.api-key=sk-...
+quarkus.langchain4j.openai.m3.embedding-model.model-name=text-emb...
+----
+
+
+== Per-request Chat Parameters
+
+The model configuration described above applies to all requests made by the AI Service.
+If you need to override chat parameters (such as `temperature` or `topP`) on a per-request basis, you can add a `ChatRequestParameters` parameter to any AI Service method.
+
+[source,java]
+----
+@RegisterAiService
+public interface MyAiService {
+    String chat(@UserMessage String message, ChatRequestParameters params);
+}
+----
+
+Then, at call time, build the parameters you want to override:
+
+[source,java]
+----
+ChatRequestParameters params = ChatRequestParameters.builder()
+    .temperature(0.42)
+    .topP(0.9)
+    .build();
+
+String response = myAiService.chat("Hello!", params);
+----
+
+Only the fields you set on the `ChatRequestParameters` object override the defaults — all other parameters keep their configured values.
+Passing `null` is also safe and behaves the same as calling the method without the parameter.
+
+== Tools Integration
+
+Integrate function calling (methods) callable by the LLM:
+
+- Define tools with `@Tool`:
++
+[source,java]
+----
+@ApplicationScoped
+public class CustomerService {
+
+    @Tool("Fetch customer name by ID")
+    public String getName(long id) { /*...*/ }
+}
+----
++
+- Configure tools:
++
+[source,java]
+----
+@RegisterAiService(tools = CustomerService.class)
+----
++
+- or, (recommended) use a toolbox:
++
+[source,java]
+----
+@RegisterAiService
+public interface MyAiService {
+    @UserMessage("Answer the following question: {question}")
+    @ToolBox(CustomerService.class)
+    String answer(String question);
+}
+----
+
+More details on function calling and tool integration can be found in the xref:function-calling.adoc[Function Calling guide].
+
+=== Tool Error Handling
+
+Handle tool execution errors with custom error handlers defined as static methods in your AI Service interface.
+
+==== @HandleToolArgumentError
+
+Handles invalid arguments provided by the LLM to tool calls.
+
+[source,java]
+----
+@RegisterAiService
+public interface MyAiService {
+
+    @HandleToolArgumentError
+    static String handleArgumentError(Throwable error) {
+        return "Invalid tool arguments: " + error.getMessage();
+    }
+}
+----
+
+==== @HandleToolExecutionError
+
+Handles runtime exceptions during tool execution.
+
+[source,java]
+----
+@RegisterAiService
+public interface MyAiService {
+
+    @HandleToolExecutionError
+    static ToolErrorHandlerResult handleExecutionError(Throwable error, ToolErrorContext context) {
+        return ToolErrorHandlerResult.text("Tool '" + context.toolName() + "' failed: " + error.getMessage());
+    }
+}
+----
+
+==== @DefaultToolExecutionErrorHandler
+
+If no error handler is provided, Quarkus will log the exception and return a text response to the LLM (same as LC4J default).
+If you want to define a default error handler for your entire deployment, then use the `@DefaultToolExecutionErrorHandler`.
+Only one can be provided per deployment.
+
+[source,java]
+----
+import io.quarkiverse.langchain4j.DefaultToolExecutionErrorHandler;
+import dev.langchain4j.service.tool.ToolExecutionErrorHandler;
+
+@DefaultToolExecutionErrorHandler
+public class MyHandler implements ToolExecutionErrorHandler {
+    @Override
+    public ToolErrorHandlerResult handle(Throwable error, ToolErrorContext context) {
+       // ... your implementation ...
+    }
+}
+----
+
+This class is a CDI bean defaulting to `@Singleton` scope.
+
+**Method requirements:**
+
+- Must be `static`
+- Parameters (optional): `Throwable` and/or `ToolErrorContext`
+- Return type: `String` or `ToolErrorHandlerResult`
+
+== Document Retrieval (RAG)
+
+Integrate document retrieval using `RetrievalAugmentor`:
+
+[source,java]
+----
+@RegisterAiService(retrievalAugmentor = MyRetrievalAugmentorSupplier.class)
+----
+
+If there is only one, no need to specify the `retrievalAugmentor` attribute, as it defaults to the configured retrieval augmentor.
+
+Detailed setup in the xref:rag.adoc[RAG reference guide].
+
+== Moderation
+
+By default, `@RegisterAiService` annotated interfaces don’t moderate content.
+However, users can opt in to having the LLM moderate content by annotating the method with `@Moderate`.
+
+[source,java]
+----
+@Moderate
+String respond(@UserMessage String message);
+----
+
+For moderation to work, the following criteria need to be met:
+
+* A CDI bean for `dev.langchain4j.model.moderation.ModerationModel` must be configured (the `quarkus-langchain4j-openai` and `quarkus-langchain4j-azure-openai` provide one out of the box)
+* or the `moderationModelSupplier` attribute of the `@RegisterAiService` annotation must be set to a custom moderation model supplier.
+
+[source,java]
+----
+import dev.langchain4j.model.moderation.ModerationModel;
+
+public class MyCustomModerationSupplier implements Supplier<ModerationModel> {
+
+    @Override
+    public ModerationModel get(){
+        // ...
+    }
+
+}
+----
+
+== Working with Images
+
+AI Services support image processing and generation:
+
+**Describing images** using an image URL:
+
+[source,java]
+----
+@UserMessage("Describe the content of this image.")
+String describe(@ImageUrl String imageUrl);
+----
+
+For local or base64-encoded images, use the `Image` class directly:
+
+[source,java]
+----
+String describe(Image image);
+----
+
+Create the image instance like this:
+
+[source,java]
+----
+Image image = Image.builder()
+    .base64Data(encodeFileToBase64(someImage))
+    .mimeType("image/png")
+    .build();
+----
+
+**Generating images**:
+
+[source,java]
+----
+Image generate(String prompt);
+----
+
+[CAUTION]
+====
+Limitations for image generation:
+
+* Memory and Retrieval Augmentors aren't supported.
+* Limited guardrails (input only).
+====
+
+To summarize:
+
+- Image description:
++
+[source,java]
+----
+String describe(@ImageUrl String imageUrl);
+----
++
+- Image generation:
++
+[source,java]
+----
+Image generate(String prompt);
+----
+
+== Related Guides
+
+[.lead]
+* xref:models.adoc[LLM Configuration and Providers]
+* xref:rag.adoc[Retrieval-Augmented Generation (RAG)]
+* xref:function-calling.adoc[Function Calling and Tool Integration]
+

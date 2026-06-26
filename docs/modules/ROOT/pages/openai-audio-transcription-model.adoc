@@ -1,0 +1,64 @@
+= OpenAI Audio Transcription Models
+
+include::./includes/attributes.adoc[]
+include::./includes/customization.adoc[]
+
+OpenAI provides audio transcription models (Whisper) capable of converting spoken audio into text.
+These models are useful for use cases such as building voice assistants, transcribing meetings, or indexing podcast content.
+
+== Prerequisites
+
+include::./openai-chat-model.adoc[tags=openai-prerequisites]
+
+=== OpenAI Quarkus Extension
+
+To use OpenAI audio transcription models in your Quarkus application, add the `quarkus-langchain4j-openai` extension:
+
+:provider-artifact: quarkus-langchain4j-openai
+include::./includes/quarkus-langchain4j-maven-dependencies.adoc[]
+
+== Configuration
+
+include::includes/quarkus-langchain4j-openai.adoc[leveloffset=+1,opts=optional]
+
+The minimum configuration to use audio transcription is the OpenAI API key (the model name defaults to `whisper-1`):
+
+[source,properties]
+----
+quarkus.langchain4j.openai.api-key=sk-...
+----
+
+Any OpenAI-compatible transcription endpoint can be used by overriding `quarkus.langchain4j.openai.base-url`.
+
+== Using Audio Transcription Models
+
+Inject the `AudioTranscriptionModel` bean and call `transcribeToText(...)` with an `Audio`:
+
+[source,java]
+----
+package org.acme;
+
+import dev.langchain4j.data.audio.Audio;
+import dev.langchain4j.model.audio.AudioTranscriptionModel;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+@ApplicationScoped
+public class TranscriptionService {
+
+    @Inject
+    AudioTranscriptionModel audioTranscriptionModel;
+
+    public String transcribe(byte[] audioBytes, String mimeType) {
+        Audio audio = Audio.builder().binaryData(audioBytes).mimeType(mimeType).build();
+        return audioTranscriptionModel.transcribeToText(audio);
+    }
+}
+----
+
+For per-request options such as `language`, `prompt`, and `temperature`, build an `AudioTranscriptionRequest` and call `transcribe(request).text()` instead.
+
+[NOTE]
+====
+Unlike chat, embedding or image models, the audio transcription model is not part of the xref:ai-services.adoc[AI Services] abstraction. It is a specialized single-shot model (audio in, text out, with no messages, tools or guardrails), so it is injected and called directly as shown above rather than driven through a `@RegisterAiService` interface.
+====
